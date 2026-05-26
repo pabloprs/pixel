@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Eclipse of Ashes</title>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+    <style>
+        /* --- STYLE & INTERFACE MINIMALISTE --- */
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background-color: #050508;
+            overflow: hidden;
+            font-family: sans-serif;
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 30px;
+            left: 30px;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        /* Barre de vie (Rouge) */
+        .health-bar-container {
+            width: 200px;
+            height: 6px;
+            background-color: rgba(20, 20, 20, 0.8);
+            border: 1px solid #333;
+            margin-bottom: 8px;
+            box-shadow: 0 0 5px rgba(0, 0, 0, 0.8);
+        }
+
+        .health-bar-fill {
+            width: 100%;
+            height: 100%;
+            background-color: #d11c3b;
+            box-shadow: 0 0 8px #d11c3b;
+            transition: width 0.2s ease-out;
+        }
+
+        /* Énergie magique (Cyan) pour le Dash */
+        .stamina-bar-container {
+            width: 150px;
+            height: 2px;
+            background-color: rgba(20, 20, 20, 0.8);
+            border: 1px solid #333;
+        }
+
+        .stamina-bar-fill {
+            width: 100%;
+            height: 100%;
+            background-color: #00e5ff;
+            box-shadow: 0 0 8px #00e5ff;
+            transition: width 0.1s linear;
+        }
+        
+        #controls-info {
+            position: absolute;
+            bottom: 20px;
+            left: 30px;
+            color: rgba(255,255,255,0.4);
+            font-size: 12px;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div class="health-bar-container">
+            <div id="health-bar" class="health-bar-fill"></div>
+        </div>
+        <div class="stamina-bar-container">
+            <div id="stamina-bar" class="stamina-bar-fill"></div>
+        </div>
+    </div>
+    
+    <div id="controls-info">Flèches/ZQSD: Bouger | ESPACE: Dash | CLIC: Attaquer</div>
+
+    <script>
+        // --- CONFIGURATION DU JEU ---
+        const config = {
+            type: Phaser.AUTO,
+            width: window.innerWidth,
+            height: window.innerHeight,
+            backgroundColor: '#050508',
+            pixelArt: true,
+            physics: {
+                default: 'arcade',
+                arcade: {
+                    gravity: { y: 0 },
+                    debug: false
+                }
+            },
+            scene: {
+                preload: preload,
+                create: create,
+                update: update
+            }
+        };
+
+        const game = new Phaser.Game(config);
+
+        // --- VARIABLES GLOBALES ---
+        let player;
+        let enemies;
+        let cursors;
+        let keys;
+        
+        // États du joueur
+        let playerStats = { hp: 100, maxHp: 100 };
+        let isDashing = false;
+        let dashCooldown = false;
+        let isAttacking = false;
+        let lastDirection = new Phaser.Math.Vector2(0, 1);
+        
+        // Constantes
+        const PLAYER_SPEED = 150;
+        const DASH_SPEED = 500;
+        const DASH_DURATION = 150;
+
+        function preload() {
+            // Pas de fichiers externes chargés ici pour que le code fonctionne direct
+        }
+
+        function create() {
+            // 1. GÉNÉRATION DES GRAPHISMES (Au lieu de charger des images)
+            createTextures(this);
+
+            // 2. ENVIRONNEMENT (Sol sombre et ruines)
+            this.add.grid(0, 0, 4000, 4000, 32, 32, 0x0a0a0f).setOrigin(0,0);
+            
+            // Particules d'ambiance (Cendres)
+            this.add.particles(0, 0, 'ash', {
+                x: { min: 0, max: 4000 },
+                y: { min: 0, max: 4000 },
+                lifespan: 5000,
+                speedY: { min: -10, max: -30 },
+                speedX: { min: -15, max: 15 },
+                scale: { start: 1, end: 0 },
+                alpha: { start: 0.6, end: 0 },
+                quantity: 4,
+                blendMode: 'ADD'
+            });
+
+            // 3. LE JOUEUR
+            player = this.physics.add.sprite(400, 300, 'hero');
+            player.setDepth(10);
+            player.setCollideWorldBounds(true);
+            this.physics.world.setBounds(0, 0, 4000, 4000);
+
+            // 4. ENNEMIS (Chevaliers corrompus)
+            enemies = this.physics.add.group();
+            spawnEnemy(this, 600, 400);
+            spawnEnemy(this, 800, 200);
+            spawnEnemy(this, 300, 600);
+
+            // 5. CAMÉRA CINÉMATOGRAPHIQUE
+            this.cameras.main.setBounds(0, 0, 4000, 4000);
+            this.cameras.main.startFollow(player, true, 0.08, 0.08);
+            this.cameras.main.setZoom(2.5);
+            // Effet de vignette sombre sur les bords
+            this.cameras.main.postFX.addVignette(0.5, 0.5, 0.7);
+
+            // 6. CONTRÔLES
+            cursors = this.input.keyboard.createCursorKeys();
+            keys = this.input.keyboard.addKeys({
+                w: Phaser.Input.Keyboard.KeyCodes.W,
+                a: Phaser.Input.Keyboard.KeyCodes.A,
+                s: Phaser.Input.Keyboard.KeyCodes.S,
+                d: Phaser.Input.Keyboard.KeyCodes.D,
+                z: Phaser.Input.Keyboard.KeyCodes.Z,
+                q: Phaser.Input.Keyboard.KeyCodes.Q,
+                space: Phaser.Input.Keyboard.KeyCodes.SPACE
+            });
+
+            // Attaque au clic de souris
+            this.input.on('pointerdown', () => {
+                if (!isAttacking && !isDashing) performAttack(this);
+            });
+
+            // 7. COLLISIONS
+            this.physics.add.overlap(player, enemies, takeDamage, null, this);
+        }
+
+        function update(time, delta) {
+            if (isDashing) return;
+
+            let velocity = new Phaser.Math.Vector2(0, 0);
+
+            // Gestion des déplacements (si on n'attaque pas)
+            if (!isAttacking) {
+                if (cursors.left.isDown || keys.a.isDown || keys.q.isDown) velocity.x = -1;
+                else if (cursors.right.isDown || keys.d.isDown) velocity.x = 1;
+                
+                if (cursors.up.isDown || keys.w.isDown || keys.z.isDown) velocity.y = -1;
+                else if (cursors.down.isDown || keys.s.isDown) velocity.y = 1;
+
+                velocity.normalize();
+                
+                if (velocity.length() > 0) {
+                    lastDirection.copy(velocity);
+                }
+
+                player.setVelocity(velocity.x * PLAYER_SPEED, velocity.y * PLAYER_SPEED);
+            } else {
+                player.setVelocity(0, 0); // S'arrête pendant l'attaque
+            }
+
+            // Dash
+            if (Phaser.Input.Keyboard.JustDown(keys.space) && !dashCooldown && !isAttacking && velocity.length() > 0) {
+                performDash(this);
+            }
+
+            // Intelligence Artificielle basique des ennemis
+            enemies.getChildren().forEach(enemy => {
+                if (enemy.active) {
+                    this.physics.moveToObject(enemy, player, 60);
+                }
+            });
+        }
+
+        // --- FONCTIONS DE GAMEPLAY ---
+
+        function performDash(scene) {
+            isDashing = true;
+            dashCooldown = true;
+
+            // Vider l'UI d'endurance
+            document.getElementById('stamina-bar').style.width = '0%';
+
+            player.setVelocity(lastDirection.x * DASH_SPEED, lastDirection.y * DASH_SPEED);
+
+            // Traînée spectrale
+            let ghostInterval = setInterval(() => {
+                let ghost = scene.add.sprite(player.x, player.y, 'hero');
+                ghost.setTint(0x00e5ff); // Cyan
+                ghost.setBlendMode(Phaser.BlendModes.ADD);
+                scene.tweens.add({
+                    targets: ghost, alpha: 0, scale: 0.8, duration: 300,
+                    onComplete: () => ghost.destroy()
+                });
+            }, 30);
+
+            scene.time.delayedCall(DASH_DURATION, () => {
+                isDashing = false;
+                clearInterval(ghostInterval);
+                
+                scene.time.delayedCall(800, () => {
+                    dashCooldown = false;
+                    document.getElementById('stamina-bar').style.width = '100%';
+                });
+            });
+        }
+
+        function performAttack(scene) {
+            isAttacking = true;
+
+            // Créer le sprite du coup d'épée
+            let slash = scene.physics.add.sprite(
+                player.x + (lastDirection.x * 20), 
+                player.y + (lastDirection.y * 20), 
+                'slash'
+            );
+            
+            // Orienter le coup d'épée
+            let angle = Math.atan2(lastDirection.y, lastDirection.x);
+            slash.setRotation(angle);
+            slash.setBlendMode(Phaser.BlendModes.ADD);
+            
+            // Animation du coup
+            scene.tweens.add({
+                targets: slash,
+                scaleX: 1.5, scaleY: 1.5, alpha: 0,
+                duration: 150,
+                onComplete: () => {
+                    slash.destroy();
+                    isAttacking = false;
+                }
+            });
+
+            // Vérifier si un ennemi est touché
+            scene.physics.overlap(slash, enemies, (slashHitbox, enemy) => {
+                killEnemy(scene, enemy);
+            });
+        }
+
+        function killEnemy(scene, enemy) {
+            // Effet de sang/cendres lors de la mort
+            let burst = scene.add.particles(enemy.x, enemy.y, 'ash', {
+                speed: { min: 50, max: 150 },
+                scale: { start: 1.5, end: 0 },
+                lifespan: 400,
+                tint: 0xd11c3b, // Rouge
+                blendMode: 'ADD',
+                quantity: 15
+            });
+            burst.explode();
+            
+            enemy.destroy();
+            
+            // Fait réapparaître un ennemi plus loin pour tester
+            scene.time.delayedCall(2000, () => {
+                spawnEnemy(scene, player.x + Phaser.Math.Between(-300, 300), player.y + Phaser.Math.Between(-300, 300));
+            });
+        }
+
+        function takeDamage(playerObj, enemyObj) {
+            if (isDashing) return; // Invincible pendant le dash
+
+            // Recul (Knockback)
+            let dx = player.x - enemyObj.x;
+            let dy = player.y - enemyObj.y;
+            let dir = new Phaser.Math.Vector2(dx, dy).normalize();
+            
+            player.x += dir.x * 20;
+            player.y += dir.y * 20;
+
+            // Flash rouge
+            player.setTint(0xff0000);
+            this.time.delayedCall(150, () => player.clearTint());
+
+            // Baisse de la vie
+            playerStats.hp -= 10;
+            if (playerStats.hp <= 0) playerStats.hp = 100; // Reset pour le prototype
+            
+            let hpPercentage = (playerStats.hp / playerStats.maxHp) * 100;
+            document.getElementById('health-bar').style.width = hpPercentage + '%';
+        }
+
+        function spawnEnemy(scene, x, y) {
+            let enemy = enemies.create(x, y, 'enemy');
+            enemy.setBounce(1);
+            enemy.setCollideWorldBounds(true);
+            return enemy;
+        }
+
+        // --- GÉNÉRATION DE TEXTURES (Pour éviter de charger des images externes) ---
+        function createTextures(scene) {
+            // Héros
+            let heroG = scene.make.graphics({ x: 0, y: 0, add: false });
+            heroG.fillStyle(0x1a1a24); // Cape sombre
+            heroG.fillRect(0, 0, 16, 24);
+            heroG.fillStyle(0x00e5ff); // Yeux cyan
+            heroG.fillRect(4, 6, 8, 2);
+            heroG.generateTexture('hero', 16, 24);
+
+            // Ennemi
+            let enemyG = scene.make.graphics({ x: 0, y: 0, add: false });
+            enemyG.fillStyle(0x2a1a1a); // Armure rouillée
+            enemyG.fillRect(0, 0, 18, 26);
+            enemyG.fillStyle(0xd11c3b); // Yeux rouges corrompus
+            enemyG.fillRect(5, 6, 8, 2);
+            enemyG.generateTexture('enemy', 18, 26);
+
+            // Particules de cendres
+            let ashG = scene.make.graphics({ x: 0, y: 0, add: false });
+            ashG.fillStyle(0xffaa55, 0.8);
+            ashG.fillRect(0, 0, 2, 2);
+            ashG.generateTexture('ash', 2, 2);
+
+            // Coup d'épée (Arc blanc/cyan)
+            let slashG = scene.make.graphics({ x: 0, y: 0, add: false });
+            slashG.lineStyle(4, 0xffffff, 1);
+            slashG.beginPath();
+            slashG.arc(16, 16, 16, -Math.PI/2, Math.PI/2, false);
+            slashG.strokePath();
+            slashG.generateTexture('slash', 32, 32);
+        }
+
+        // Gérer le redimensionnement de la fenêtre
+        window.addEventListener('resize', () => {
+            game.scale.resize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
